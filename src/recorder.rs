@@ -113,6 +113,21 @@ pub fn record_shot(opts: &RecordOptions) -> Result<RecordOutcome, ReelError> {
             "timeout_ms must be greater than 0".to_string(),
         ));
     }
+    // Non-finite overrides would serialize as null and silently use the shot defaults.
+    if let Some(scale) = opts.overrides.font_scale
+        && (!scale.is_finite() || scale <= 0.0)
+    {
+        return Err(ReelError::InvalidInput(format!(
+            "--font-scale must be a finite positive number, got {scale}"
+        )));
+    }
+    if let Some(scale) = opts.overrides.ui_scale
+        && !(0.5..=3.0).contains(&scale)
+    {
+        return Err(ReelError::InvalidInput(format!(
+            "--ui-scale must be between 0.5 and 3, got {scale}"
+        )));
+    }
     if opts.out_dir.exists() {
         return Err(ReelError::OutputExists {
             path: opts.out_dir.clone(),

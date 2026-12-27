@@ -106,6 +106,11 @@ pub fn resolve_closeup_rect(
     opts: &ExportOptions,
 ) -> Result<Option<PixelRect>, ReelError> {
     if !opts.closeup {
+        if opts.region.is_some() {
+            return Err(ReelError::InvalidInput(
+                "--region requires --closeup".to_string(),
+            ));
+        }
         return Ok(None);
     }
     if let Some(target) = &opts.region {
@@ -233,12 +238,6 @@ pub(crate) fn export_loaded_take(
             path: out_path.to_path_buf(),
         });
     }
-    if let Some(parent) = out_path.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        std::fs::create_dir_all(parent)?;
-    }
-
     let crop_rect = resolve_closeup_rect(&take.manifest, opts)?;
     let (base_w, base_h) = match crop_rect {
         Some(rect) => (rect.width, rect.height),
@@ -323,12 +322,6 @@ pub fn compare_takes(
 
     let (before_anchor, _after_anchor) =
         validate_compare_alignment(&before.manifest, &after.manifest, opts.anchor.as_deref())?;
-
-    if let Some(parent) = out_path.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        std::fs::create_dir_all(parent)?;
-    }
 
     let (before_subtitle, after_subtitle) =
         build_compare_subtitles(&before.manifest, &after.manifest);
@@ -631,12 +624,23 @@ impl FfmpegPipe {
         height: u32,
         fps: u32,
     ) -> Result<Self, ReelError> {
+        // GIF delays are in centiseconds. Shorter frames would silently slow playback.
+        if format == OutputFormat::Gif && fps > 100 {
+            return Err(ReelError::InvalidInput(format!(
+                "GIF supports at most 100 fps; use MP4 to preserve {fps} fps"
+            )));
+        }
         win32::install_ctrl_handler();
         if win32::is_interrupted() {
             return Err(ReelError::EncoderFault {
                 message: format!("encoding interrupted by {}", win32::interrupt_signal_name()),
                 preserved_take: None,
             });
+        }
+        if let Some(parent) = out_path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent)?;
         }
         let tmp_path = render::sibling_temp_path(out_path, format.ext());
         win32::remove_file_resilient(&tmp_path);

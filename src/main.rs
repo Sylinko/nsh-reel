@@ -28,7 +28,7 @@ enum Commands {
         /// Destination directory for the Take (must not already exist).
         #[arg(long)]
         out: PathBuf,
-        /// Output grid frame rate (default: 20).
+        /// Output frame rate (1–1000 fps; GIF export supports up to 100 fps).
         #[arg(long, default_value_t = DEFAULT_FPS)]
         fps: u32,
         /// Path or executable name of the `nsh` CLI to invoke.
@@ -52,10 +52,10 @@ enum Commands {
         /// Override `locale` (e.g. `en-US`, `zh-CN`).
         #[arg(long)]
         locale: Option<String>,
-        /// Override `fontScale`.
+        /// Override `fontScale` (positive).
         #[arg(long)]
         font_scale: Option<f64>,
-        /// Override `uiScale`.
+        /// Override `uiScale` (0.5 to 3).
         #[arg(long)]
         ui_scale: Option<f64>,
         /// Publish the Take and review.png without running Stage 2 MP4 encoding.
@@ -114,8 +114,8 @@ enum Commands {
         /// Crop the export to a watched region's pixel bounds.
         #[arg(long)]
         closeup: bool,
-        /// Watched region name or selector when using `--closeup` on a Take with multiple regions.
-        #[arg(long)]
+        /// Choose the watched region to crop by name or selector.
+        #[arg(long, requires = "closeup")]
         region: Option<String>,
         /// Path or executable name of FFmpeg.
         #[arg(long, default_value = "ffmpeg")]
