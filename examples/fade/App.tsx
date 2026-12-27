@@ -1,7 +1,11 @@
+// Adapted from Native Shell's clock-pause fixture, Copyright 2026 Longbridge.
+// https://github.com/longbridge/nsh/blob/v0.11.1/examples/gallery/tests/fixtures/clock-pause.tsx
+// Apache-2.0 (see ../LICENSE-APACHE).
+// Sylinko removed the Window wrapper, restyled the controls, and added a test ID to the bar.
+
 import { Animated, cleanup, createAnimatedValue, Easing, effect, mount, signal, Text, View } from "nsh";
 
-// Modeled on Native Shell's clock-pause fixture: pressing Start runs a 300 ms
-// linear opacity fade on the blue bar alongside a requestAnimationFrame ticker.
+// Start runs a 300 ms fade alongside a requestAnimationFrame ticker.
 function App() {
   const started = signal(false);
   const frames = signal(0);

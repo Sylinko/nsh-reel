@@ -1,8 +1,11 @@
+// Error shake adapted from Native Shell's Gallery Form, Copyright 2026 Longbridge.
+// https://github.com/longbridge/nsh/blob/v0.11.1/examples/gallery/demos/Form.tsx
+// Apache-2.0 (see ../LICENSE-APACHE).
+// Sylinko isolated the shake in a single-field form and reset its offset on submit.
+
 import { Animated, createAnimatedValue, mount, reduceMotion, signal, Text, View } from "nsh";
 
-// Modeled on Native Shell's Gallery Form error shake: submitting an invalid
-// email always turns the field border red and shows the error message, while
-// gating the horizontal wobble on `!reduceMotion()`.
+// Reduced motion suppresses the shake but keeps the red border and error message.
 function App() {
   const error = signal(false);
   const shake = createAnimatedValue(0);
