@@ -1,0 +1,6 @@
+{
+  "name": "Evening Light",
+  "id": "dev.nsh.repro.evening-light",
+  "version": "0.1.0",
+  "window": { "defaultSize": { "width": 390, "height": 418 } }
+}

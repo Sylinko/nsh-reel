@@ -1,0 +1,6 @@
+{
+  "name": "Form Shake",
+  "id": "dev.nsh.reel.form",
+  "version": "0.1.0",
+  "window": { "defaultSize": { "width": 390, "height": 300 } }
+}

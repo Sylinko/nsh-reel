@@ -1,0 +1,6 @@
+{
+  "name": "Fade In",
+  "id": "dev.nsh.reel.fade",
+  "version": "0.1.0",
+  "window": { "defaultSize": { "width": 360, "height": 240 } }
+}
