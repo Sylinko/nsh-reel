@@ -1,0 +1,22 @@
+# Cargo build output. Track Cargo.lock for the CLI.
+target/
+**/*.rs.bk
+
+# NSH hosts, generated types and temporary test entries
+.nsh/
+
+# Local takes, reviews and exports. Keep published examples outside artifacts/.
+artifacts/
+
+# Local tools and OS files
+.idea/
+.vs/
+.vscode/*
+!.vscode/settings.json
+!.vscode/tasks.json
+!.vscode/launch.json
+!.vscode/extensions.json
+*.log
+*.tmp
+.DS_Store
+Thumbs.db
