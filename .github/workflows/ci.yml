@@ -29,3 +29,5 @@ jobs:
           Invoke-WebRequest $url -OutFile "$env:RUNNER_TEMP/nsh.zip"
           Expand-Archive "$env:RUNNER_TEMP/nsh.zip" -DestinationPath $env:RUNNER_TEMP
           & "$env:RUNNER_TEMP/nsh/bin/nsh.exe" check tests/types/shot.ts
+      - name: Verify the crate after NSH has generated its local types
+        run: cargo package --locked

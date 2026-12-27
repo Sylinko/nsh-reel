@@ -7,7 +7,7 @@ license = "MIT"
 repository = "https://github.com/Sylinko/nsh-reel"
 keywords = ["nsh", "animation", "recording", "testing", "cli"]
 categories = ["command-line-utilities", "development-tools::testing"]
-include = ["src/**", "ts/**", "tests/**", "Cargo.lock", "README.md", "LICENSE"]
+include = ["src/**", "ts/*.ts", "tests/**/*.rs", "Cargo.lock", "README.md", "LICENSE"]
 
 [dependencies]
 clap = { version = "4.6", features = ["derive"] }
