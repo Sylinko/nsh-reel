@@ -1,18 +1,30 @@
-# nsh-reel
+<h1 align="center">nsh-reel</h1>
 
-Record, review, and compare [Native&nbsp;Shell](https://nsh.dev/) animations.
+<p align="center">
+  Record and compare <a href="https://nsh.dev/">Native&nbsp;Shell</a> animations.
+</p>
 
-![Before jumps straight to night while After fades gradually](https://raw.githubusercontent.com/Sylinko/nsh-reel/main/assets/dusk-comparison.gif)
+<p align="center">
+  <a href="https://crates.io/crates/nsh-reel"><img src="https://img.shields.io/crates/v/nsh-reel?style=flat-square&amp;label=crates.io&amp;labelColor=203342&amp;color=B65332" alt="Latest version on crates.io"></a>
+  <a href="#install"><img src="https://img.shields.io/badge/capture-Windows-256A9B?style=flat-square&amp;labelColor=203342" alt="Recording on Windows"></a>
+  <a href="https://github.com/Sylinko/nsh-reel/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-MIT-147D77?style=flat-square&amp;labelColor=203342" alt="MIT license"></a>
+</p>
 
-The [same shot](https://github.com/Sylinko/nsh-reel/blob/main/examples/filter/dusk.reel.ts) on two builds: **Before** jumps to night. **After** fades over 1.6 seconds.
+<p align="center">
+  <img src="https://raw.githubusercontent.com/Sylinko/nsh-reel/main/assets/dusk-comparison.gif" width="840" alt="Two builds respond to the same click: Before jumps straight to night while After fades gradually.">
+</p>
+
+<p align="center">
+  The <a href="https://github.com/Sylinko/nsh-reel/blob/main/examples/filter/dusk.reel.ts">same shot</a> on two builds. <strong>Before</strong> cuts to night. <strong>After</strong> fades over 1.6 seconds.
+</p>
 
 ## Install
-
-Use an active Windows desktop session with Rust, Native Shell (including the Windows host), and FFmpeg installed. Make sure `cargo`, `nsh`, and `ffmpeg` are on `PATH`.
 
 ```powershell
 cargo install nsh-reel --locked
 ```
+
+Use an active Windows desktop with Rust, Native&nbsp;Shell (including the Windows host), and FFmpeg. Keep `cargo`, `nsh`, and `ffmpeg` on `PATH`.
 
 ## Record your first shot
 
@@ -37,11 +49,13 @@ nsh-reel export artifacts/dusk --out artifacts/dusk.gif --annotate
 nsh-reel export artifacts/dusk --out artifacts/landscape.mp4 --closeup
 ```
 
-Open `artifacts/dusk/review.png` and look at frame 26. At 800 ms, the landscape should differ from both the daylight and night frames. Reel checks the original pixels before encoding.
+Open `artifacts/dusk/review.png` and look at **frame 26**. At 800 ms, the landscape should differ from both the daylight and night frames. Reel checks the original pixels before encoding.
 
-- **Passed** — all motion checks passed.
-- **NeedsReview** — a check failed or a sample was missing. Export and comparison still work.
-- **NotChecked** — the shot defined no motion checks.
+| Status | Meaning |
+| --- | --- |
+| `Passed` | All motion checks passed. |
+| `NeedsReview` | A check failed or a sample was missing. You can still export and compare. |
+| `NotChecked` | The shot defined no motion checks. |
 
 ## Compare two builds
 
