@@ -39,9 +39,11 @@ nsh-reel record $shot --out artifacts/dusk
 
 Open `artifacts/dusk/take.mp4` to watch the recording. Use a new output path for each run.
 
+On Windows with Native Shell **v0.11.1**, expect `NeedsReview`: the scene jumps straight to night. The **After** clip uses the fix from [nsh#8244](https://github.com/longbridge/nsh/pull/8244).
+
 ## Review and export offline
 
-Keep `take.json` and `frames/` together to review or export without running the app again.
+Keep `take.json` and `frames/` together to review or export without running the app again. To refresh an older review without overwriting it, add `--sheet artifacts/latest.png` to the review command.
 
 ```powershell
 nsh-reel review artifacts/dusk
@@ -49,7 +51,7 @@ nsh-reel export artifacts/dusk --out artifacts/dusk.gif --annotate
 nsh-reel export artifacts/dusk --out artifacts/landscape.mp4 --closeup
 ```
 
-Open `artifacts/dusk/review.png` and look at **frame 26**. At 800 ms, the landscape should differ from both the daylight and night frames. Reel checks the original pixels before encoding.
+Look at **frame 26** in `artifacts/dusk/review.png`. At 800 ms after the click, the landscape should differ from both daylight and night. Reel checks the original pixels before encoding.
 
 | Status | Meaning |
 | --- | --- |
@@ -68,7 +70,9 @@ nsh-reel compare artifacts/dusk artifacts/other --out artifacts/diff.mp4 --annot
 
 ## Write a shot
 
-A `.reel.ts` script drives the app’s test clock. `hold` keeps a frame on screen, while `capture` advances the animation. Durations are in milliseconds.
+Run `nsh-reel types` in your app directory to create `nsh-reel.d.ts` for editor completion and `nsh check`. Save the shot next to `App.tsx` as `fade.reel.ts`.
+
+Use `shot` for interactions and `app` for queries. `hold` repeats a frame; `capture` advances the test clock. Durations are in milliseconds, independent of desktop playback speed.
 
 ```ts
 const scene = { entry: "./App.tsx", width: 360, height: 240 };
