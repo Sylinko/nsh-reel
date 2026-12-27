@@ -16,7 +16,9 @@ pub const MIN_SUPPORTED_TAKE_FORMAT_VERSION: u32 = 1;
 /// - `v2`: Adds `SampleRecord::grid_start_num_ms` (separating exact grid frame start from
 ///   requested integer clock advance), optional `ReviewFinding::sample_id`, and nullable
 ///   `ReviewKeyFrame::frame_index` for inter-frame raw sample evidence cards.
-pub const TAKE_FORMAT_VERSION: u32 = 2;
+/// - `v3`: Action links cannot cross another action. Tail stability includes inter-frame
+///   samples and RGB means use an exact integer sum before division.
+pub const TAKE_FORMAT_VERSION: u32 = 3;
 
 /// Default output frames per second when not overridden.
 pub const DEFAULT_FPS: u32 = 20;
@@ -408,7 +410,7 @@ impl MotionExpectations {
     }
 }
 
-/// Observed raw-pixel motion metrics over non-reused frames for a watched region.
+/// Frame metrics use non-reused output frames. Tail metrics use every raw sample.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct RegionMetrics {
     pub changed_frames: Vec<usize>,

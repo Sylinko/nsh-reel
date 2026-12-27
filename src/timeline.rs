@@ -210,6 +210,31 @@ pub fn map_logical_point_to_pixels(point: PointF64, scale_x: f64, scale_y: f64) 
     }
 }
 
+/// Even actions at the same millisecond have distinct sample epochs. A press without a
+/// sample before the next press has no post image, and may not anchor a comparison.
+pub(crate) fn action_links(
+    samples: &[SampleRecord],
+    frames: &[FrameRecord],
+    action_id: usize,
+    reel_ms: u64,
+    fps: u32,
+) -> (Option<usize>, Option<usize>, Option<usize>) {
+    let split = samples.partition_point(|s| s.anchor_action_id < Some(action_id));
+    let pre = samples[..split]
+        .last()
+        .filter(|s| s.anchor_action_id == action_id.checked_sub(1))
+        .map(|s| s.id);
+    let post = samples
+        .get(split)
+        .filter(|s| s.anchor_action_id == Some(action_id))
+        .map(|s| s.id);
+    let frame = frames
+        .get(first_frame_at_or_after(reel_ms, fps))
+        .filter(|f| samples[f.sample_id].anchor_action_id == Some(action_id))
+        .map(|f| f.index);
+    (pre, post, frame)
+}
+
 /// Validates and assembles a canonical `TakeManifest` (with `complete: false` until
 /// review finishes) from a validated wire event stream.
 pub fn build_manifest_from_events(
@@ -229,7 +254,6 @@ pub fn build_manifest_from_events(
     let mut run_complete = None;
 
     let mut samples: Vec<SampleRecord> = Vec::new();
-    let mut sample_seq_order: Vec<(u64, usize)> = Vec::new();
     let mut current_action: Option<(usize, u64, u64)> = None;
     let mut running_warmup_ms: u64 = 0;
 
@@ -453,7 +477,6 @@ pub fn build_manifest_from_events(
                         ),
                     ));
                 }
-                sample_seq_order.push((event.seq, *sample_id));
                 samples.push(SampleRecord {
                     id: *sample_id,
                     seq: event.seq,
@@ -901,23 +924,8 @@ pub fn build_manifest_from_events(
     // Build actions with exact pre_sample_id / post_sample_id and true post-action frame_index.
     let mut actions = Vec::with_capacity(pending_actions.len());
     for act in pending_actions {
-        let pre_sample_id = sample_seq_order
-            .iter()
-            .rev()
-            .find(|(seq, _)| *seq < act.seq)
-            .map(|(_, id)| *id);
-        let post_sample_id = sample_seq_order
-            .iter()
-            .find(|(seq, _)| *seq > act.seq)
-            .map(|(_, id)| *id);
-        let candidate_fi = first_frame_at_or_after(act.reel_ms, fps);
-        let frame_index = if candidate_fi < frame_count
-            && post_sample_id.is_some_and(|post_id| frames[candidate_fi].sample_id >= post_id)
-        {
-            Some(candidate_fi)
-        } else {
-            None
-        };
+        let (pre_sample_id, post_sample_id, frame_index) =
+            action_links(&samples, &frames, act.action_id, act.reel_ms, fps);
         let pixel_bounds = map_logical_rect_to_pixels(
             act.logical_bounds,
             RegionInset::default(),

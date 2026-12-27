@@ -26,6 +26,8 @@ use nsh_reel::timeline::{
     grid_frame_offset_ms, total_frame_count,
 };
 
+#[path = "offline/evidence.rs"]
+mod evidence;
 #[path = "offline/input_validation.rs"]
 mod input_validation;
 

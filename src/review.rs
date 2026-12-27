@@ -16,7 +16,7 @@ use crate::model::{
 };
 use crate::render;
 use crate::timeline::{
-    encoded_duration_ms, first_frame_at_or_after, frame_start_ms, frame_start_num_ms,
+    action_links, encoded_duration_ms, first_frame_at_or_after, frame_start_ms, frame_start_num_ms,
     grid_frame_clock_reel_ms, grid_frame_clock_reel_ms_v1_rounded, map_logical_point_to_pixels,
     map_logical_rect_to_pixels, resolve_exact_marker_sample, total_frame_count,
 };
@@ -31,7 +31,8 @@ pub struct Take {
 impl Take {
     /// Loads and strictly validates a persisted Take directory from `<dir>/take.json`.
     /// Works after moving the Take directory anywhere on disk because all sample references
-    /// are resolved relative to `dir`. Recomputes the evidence without rewriting the Take.
+    /// are resolved relative to `dir`. For v1/v2 the format version describes the source;
+    /// action links and review results are refreshed in memory without rewriting the Take.
     pub fn load(dir: impl AsRef<Path>) -> Result<Self, ReelError> {
         let dir = dir.as_ref().to_path_buf();
         let manifest_path = dir.join("take.json");
@@ -49,14 +50,32 @@ impl Take {
         })?;
         // Tolerate optional UTF-8 BOM written by Windows PowerShell 5.1 `Set-Content -Encoding utf8`.
         let json_str = raw.strip_prefix('\u{feff}').unwrap_or(&raw);
-        let manifest: TakeManifest = serde_json::from_str(json_str).map_err(|err| {
+        let mut manifest: TakeManifest = serde_json::from_str(json_str).map_err(|err| {
             ReelError::InvalidTake(format!(
                 "failed to parse '{}': {err}",
                 manifest_path.display()
             ))
         })?;
 
-        validate_take_integrity(&dir, &manifest)?;
+        let marker_samples = validate_recorded_take(&dir, &manifest)?;
+        if manifest.format_version < 3 {
+            // Never use a corrected verdict to excuse corrupt evidence in an older recording.
+            for action in &mut manifest.actions {
+                (
+                    action.pre_sample_id,
+                    action.post_sample_id,
+                    action.frame_index,
+                ) = action_links(
+                    &manifest.samples,
+                    &manifest.frames,
+                    action.id,
+                    action.reel_ms,
+                    manifest.shot.fps,
+                );
+            }
+            let current = compute_review_evidence(&dir, &manifest, &marker_samples, false)?;
+            current.apply_to(&mut manifest);
+        }
         Ok(Self { dir, manifest })
     }
 
@@ -132,9 +151,15 @@ fn validate_action_geometry(action: &ActionRecord, env: &EnvironmentInfo) -> Res
 /// dimensions, frame-to-sample causal/time/reuse consistency, action/marker anchors, watched
 /// region bounds, and persisted review verdict/pixel-evidence/key-frame consistency.
 ///
-/// Supports both `format_version == 1` (legacy R1 manifests without `seq`/marker `sample_id`
-/// and R2 manifests with `seq`) and `format_version == 2`, rejecting unknown versions cleanly.
+/// Checks the on-disk manifest using its original format's evidence rules.
 pub fn validate_take_integrity(dir: &Path, manifest: &TakeManifest) -> Result<(), ReelError> {
+    validate_recorded_take(dir, manifest).map(|_| ())
+}
+
+fn validate_recorded_take(
+    dir: &Path,
+    manifest: &TakeManifest,
+) -> Result<Vec<Option<usize>>, ReelError> {
     if !(MIN_SUPPORTED_TAKE_FORMAT_VERSION..=TAKE_FORMAT_VERSION).contains(&manifest.format_version)
     {
         return Err(ReelError::InvalidTake(format!(
@@ -733,40 +758,57 @@ pub fn validate_take_integrity(dir: &Path, manifest: &TakeManifest) -> Result<()
                 )));
             }
         }
-        if !is_legacy_v1 {
-            let expected_pre = manifest
-                .samples
-                .iter()
-                .rev()
-                .find(|s| s.seq < action.seq)
-                .map(|s| s.id);
-            let expected_post = manifest
-                .samples
-                .iter()
-                .find(|s| s.seq > action.seq)
-                .map(|s| s.id);
-            if action.pre_sample_id != expected_pre {
+        let expected_fi = if manifest.format_version >= 3 {
+            let (pre, post, frame) = action_links(
+                &manifest.samples,
+                &manifest.frames,
+                action.id,
+                action.reel_ms,
+                manifest.shot.fps,
+            );
+            if (action.pre_sample_id, action.post_sample_id) != (pre, post) {
                 return Err(ReelError::InvalidTake(format!(
-                    "action #{} ('{}') pre_sample_id {:?} conflicts with causal sample sequence (expected {:?})",
-                    action.id, action.selector, action.pre_sample_id, expected_pre
+                    "action #{} ('{}') pre_sample_id {:?} / post_sample_id {:?} conflict with the adjacent action epochs (expected {pre:?} / {post:?})",
+                    action.id, action.selector, action.pre_sample_id, action.post_sample_id
                 )));
             }
-            if action.post_sample_id != expected_post {
-                return Err(ReelError::InvalidTake(format!(
-                    "action #{} ('{}') post_sample_id {:?} conflicts with causal sample sequence (expected {:?})",
-                    action.id, action.selector, action.post_sample_id, expected_post
-                )));
-            }
-        }
-        let candidate_fi = first_frame_at_or_after(action.reel_ms, manifest.shot.fps);
-        let expected_fi = if candidate_fi < manifest.frames.len()
-            && action
-                .post_sample_id
-                .is_some_and(|post_id| manifest.frames[candidate_fi].sample_id >= post_id)
-        {
-            Some(candidate_fi)
+            frame
         } else {
-            None
+            if !is_legacy_v1 {
+                let expected_pre = manifest
+                    .samples
+                    .iter()
+                    .rev()
+                    .find(|s| s.seq < action.seq)
+                    .map(|s| s.id);
+                let expected_post = manifest
+                    .samples
+                    .iter()
+                    .find(|s| s.seq > action.seq)
+                    .map(|s| s.id);
+                if action.pre_sample_id != expected_pre {
+                    return Err(ReelError::InvalidTake(format!(
+                        "action #{} ('{}') pre_sample_id {:?} conflicts with causal sample sequence (expected {:?})",
+                        action.id, action.selector, action.pre_sample_id, expected_pre
+                    )));
+                }
+                if action.post_sample_id != expected_post {
+                    return Err(ReelError::InvalidTake(format!(
+                        "action #{} ('{}') post_sample_id {:?} conflicts with causal sample sequence (expected {:?})",
+                        action.id, action.selector, action.post_sample_id, expected_post
+                    )));
+                }
+            }
+            let candidate_fi = first_frame_at_or_after(action.reel_ms, manifest.shot.fps);
+            if candidate_fi < manifest.frames.len()
+                && action
+                    .post_sample_id
+                    .is_some_and(|post_id| manifest.frames[candidate_fi].sample_id >= post_id)
+            {
+                Some(candidate_fi)
+            } else {
+                None
+            }
         };
         if action.frame_index != expected_fi {
             return Err(ReelError::InvalidTake(format!(
@@ -1217,10 +1259,15 @@ pub fn validate_take_integrity(dir: &Path, manifest: &TakeManifest) -> Result<()
         prev_sort_key = Some(sort_key);
     }
 
-    let computed = compute_review_evidence(dir, manifest, &effective_marker_samples)?;
+    let computed = compute_review_evidence(
+        dir,
+        manifest,
+        &effective_marker_samples,
+        manifest.format_version < 3,
+    )?;
     verify_persisted_review_against_computed(manifest, &computed, is_legacy_v1)?;
 
-    Ok(())
+    Ok(effective_marker_samples)
 }
 
 fn validate_unified_causal_sequence(manifest: &TakeManifest) -> Result<(), ReelError> {
@@ -1738,21 +1785,26 @@ pub fn evaluate_take(take_dir: &Path, manifest: &mut TakeManifest) -> Result<(),
 
     let effective_marker_samples: Vec<Option<usize>> =
         manifest.markers.iter().map(|m| m.sample_id).collect();
-    let computed = compute_review_evidence(take_dir, manifest, &effective_marker_samples)?;
-
-    for (frame, changed) in manifest
-        .frames
-        .iter_mut()
-        .zip(computed.frame_pixels_changed)
-    {
-        frame.pixels_changed = changed;
-    }
-    for (region, metrics) in manifest.regions.iter_mut().zip(computed.region_metrics) {
-        region.metrics = metrics;
-    }
-    manifest.review = computed.review;
-
+    let computed = compute_review_evidence(
+        take_dir,
+        manifest,
+        &effective_marker_samples,
+        manifest.format_version < 3,
+    )?;
+    computed.apply_to(manifest);
     Ok(())
+}
+
+impl ComputedReviewEvidence {
+    fn apply_to(self, manifest: &mut TakeManifest) {
+        for (frame, changed) in manifest.frames.iter_mut().zip(self.frame_pixels_changed) {
+            frame.pixels_changed = changed;
+        }
+        for (region, metrics) in manifest.regions.iter_mut().zip(self.region_metrics) {
+            region.metrics = metrics;
+        }
+        manifest.review = self.review;
+    }
 }
 
 /// Pure single-source-of-truth evaluator shared between `evaluate_take` and
@@ -1761,19 +1813,25 @@ fn compute_review_evidence(
     take_dir: &Path,
     manifest: &TakeManifest,
     effective_marker_samples: &[Option<usize>],
+    legacy: bool,
 ) -> Result<ComputedReviewEvidence, ReelError> {
     let expected_w = manifest.environment.frame_px.width;
     let expected_h = manifest.environment.frame_px.height;
 
-    // Pass 2: Stream output frames on demand for `pixels_changed` and per-region non-reused metrics.
+    // Pass 2: follow the raw sample stream for settling and the output grid for frame metrics.
     struct RegionTracker {
         start_frame: usize,
+        start_ms: u64,
         pixel_bounds: PixelRect,
         pixel_tolerance: u8,
         region_change_ratio: f64,
         /// `(frame_index, app_ms)` for every non-reused frame observed at or after `start_frame`.
         non_reused_frames: Vec<(usize, u64)>,
         changed_frames: Vec<usize>,
+        observed_sample: bool,
+        last_change_sample: Option<usize>,
+        tail_samples: usize,
+        tail_ms: u64,
     }
 
     let fps = manifest.shot.fps;
@@ -1793,82 +1851,103 @@ fn compute_review_evidence(
                 .unwrap_or(DEFAULT_REGION_CHANGE_RATIO);
             RegionTracker {
                 start_frame: first_frame_at_or_after(r.reel_ms, fps),
+                start_ms: r.reel_ms,
                 pixel_bounds: r.pixel_bounds,
                 pixel_tolerance: tol,
                 region_change_ratio: ratio,
                 non_reused_frames: Vec::new(),
                 changed_frames: Vec::new(),
+                observed_sample: false,
+                last_change_sample: None,
+                tail_samples: 0,
+                tail_ms: 0,
             }
         })
         .collect();
 
-    let mut frame_pixels_changed = Vec::with_capacity(manifest.frames.len());
-    let mut prev_frame_img: Option<(usize, RgbaImage)> = None;
-    let mut prev_non_reused_img: Option<RgbaImage> = None;
-
-    for frame in &manifest.frames {
-        if frame.reused_sample {
-            // Reused hold frames never mutate pixels and NEVER count toward region metrics.
-            frame_pixels_changed.push(false);
-            continue;
-        }
-
-        let sample = manifest.samples.get(frame.sample_id).ok_or_else(|| {
+    // A hold contributes exactly one real sample, no matter how many frames it occupies.
+    let mut sample_frame = vec![None; manifest.samples.len()];
+    for (index, frame) in manifest.frames.iter().enumerate() {
+        let slot = sample_frame.get_mut(frame.sample_id).ok_or_else(|| {
             ReelError::InvalidTake(format!(
                 "frame #{} references out-of-range sample {}",
                 frame.index, frame.sample_id
             ))
         })?;
-        let curr_img = if let Some((cached_id, cached_img)) = &prev_frame_img
-            && *cached_id == frame.sample_id
-        {
-            cached_img.clone()
-        } else {
-            load_rgba_checked(
-                &take_dir.join(&sample.rel_path),
-                expected_w,
-                expected_h,
-                &sample.rel_path,
-            )?
-        };
-
-        let pixels_changed = match &prev_frame_img {
-            Some((_, prev_img)) => curr_img.as_raw() != prev_img.as_raw(),
-            None => false,
-        };
-        frame_pixels_changed.push(pixels_changed);
-
-        // Update every active watched region using ONLY non-reused frames.
+        if !frame.reused_sample {
+            *slot = Some(index);
+        }
+    }
+    let mut frame_pixels_changed = vec![false; manifest.frames.len()];
+    let mut prev_frame: Option<RgbaImage> = None;
+    let mut inter_frame: Option<RgbaImage> = None;
+    for (sid, sample) in manifest.samples.iter().enumerate() {
+        let fi = sample_frame[sid];
+        if fi.is_none() && (legacy || trackers.is_empty()) {
+            continue;
+        }
+        let img = load_rgba_checked(
+            &take_dir.join(&sample.rel_path),
+            expected_w,
+            expected_h,
+            &sample.rel_path,
+        )?;
+        if let Some(index) = fi {
+            frame_pixels_changed[index] = prev_frame.as_ref().is_some_and(|prev| prev != &img);
+        }
         for tracker in &mut trackers {
-            if frame.index < tracker.start_frame {
+            let before_watch = if legacy {
+                fi.is_some_and(|index| index < tracker.start_frame)
+            } else {
+                sample.reel_ms < tracker.start_ms
+            };
+            if before_watch {
                 continue;
             }
-            if !tracker.non_reused_frames.is_empty()
-                && let Some(prev_nr) = &prev_non_reused_img
-            {
-                let stats = region_diff_stats(
-                    prev_nr,
-                    &curr_img,
-                    tracker.pixel_bounds,
-                    tracker.pixel_tolerance,
-                );
-                if stats.changed_pixels > 0
-                    && stats.changed_pixel_ratio >= tracker.region_change_ratio
-                {
-                    tracker.changed_frames.push(frame.index);
-                }
+            let changed_since = |prev: &RgbaImage| {
+                let stats =
+                    region_diff_stats(prev, &img, tracker.pixel_bounds, tracker.pixel_tolerance);
+                stats.changed_pixels > 0 && stats.changed_pixel_ratio >= tracker.region_change_ratio
+            };
+            // Inter-frame evidence can break a stable tail without adding a video frame.
+            let sample_changed = tracker.observed_sample
+                && inter_frame
+                    .as_ref()
+                    .or(prev_frame.as_ref())
+                    .is_some_and(changed_since);
+            tracker.observed_sample = true;
+            if sample_changed {
+                tracker.last_change_sample = Some(sid);
+                tracker.tail_samples = 0;
+                tracker.tail_ms = 0;
+            } else if let Some(last) = tracker.last_change_sample {
+                tracker.tail_samples += 1;
+                tracker.tail_ms = sample.app_ms.saturating_sub(manifest.samples[last].app_ms);
             }
-            tracker.non_reused_frames.push((frame.index, frame.app_ms));
+            if let Some(index) = fi {
+                let frame_changed = if inter_frame.is_some() {
+                    prev_frame.as_ref().is_some_and(changed_since)
+                } else {
+                    sample_changed
+                };
+                if !tracker.non_reused_frames.is_empty() && frame_changed {
+                    tracker.changed_frames.push(index);
+                }
+                tracker.non_reused_frames.push((index, sample.app_ms));
+            }
         }
-
-        prev_non_reused_img = Some(curr_img.clone());
-        prev_frame_img = Some((frame.sample_id, curr_img));
+        if fi.is_some() {
+            prev_frame = Some(img);
+            inter_frame = None;
+        } else {
+            inter_frame = Some(img);
+        }
     }
-    drop(prev_frame_img);
-    drop(prev_non_reused_img);
+    drop(prev_frame);
+    drop(inter_frame);
 
-    // Finalize per-region metrics (stall + real tail over non-reused frames ONLY) and per-region
-    // observation window bounds (so late-declared watches locate findings inside their own window).
+    // Keep the exact last change sample, even when it lies between output frames.
+    let mut region_tail_start = Vec::with_capacity(trackers.len());
     let mut region_metrics: Vec<RegionMetrics> = Vec::with_capacity(trackers.len());
     let mut region_stall_frames: Vec<Option<usize>> = Vec::with_capacity(trackers.len());
     let mut region_first_observed: Vec<Option<usize>> = Vec::with_capacity(trackers.len());
@@ -1876,8 +1955,11 @@ fn compute_review_evidence(
     for tracker in trackers {
         let first_obs = tracker.non_reused_frames.first().map(|&(fi, _)| fi);
         let last_obs = tracker.non_reused_frames.last().map(|&(fi, _)| fi);
-        let (metrics, worst_stall_frame) =
+        let (mut metrics, worst_stall_frame) =
             compute_region_metrics(&tracker.non_reused_frames, tracker.changed_frames);
+        metrics.real_tail_unchanged_samples = tracker.tail_samples;
+        metrics.real_tail_unchanged_ms = tracker.tail_ms;
+        region_tail_start.push(tracker.last_change_sample);
         region_metrics.push(metrics);
         region_stall_frames.push(worst_stall_frame);
         region_first_observed.push(first_obs);
@@ -2035,11 +2117,20 @@ fn compute_review_evidence(
             });
         }
 
-        // settleTailMs (strictly uses real non-reused tail samples; holds NEVER satisfy this!)
+        // settleTailMs: measure app time from the last actual change, not reel dwell time.
         if let Some(required_ms) = exp.settle_tail_ms {
-            let has_real_samples =
-                metrics.last_change_frame.is_some() && metrics.real_tail_unchanged_samples >= 1;
+            let last_sid = region_tail_start[region_idx];
+            let last_fi = last_sid.and_then(|sid| sample_frame[sid]);
+            let has_real_samples = metrics.real_tail_unchanged_samples >= 1;
             let passed = has_real_samples && metrics.real_tail_unchanged_ms >= required_ms;
+            let mut observed = json!({
+                "real_tail_unchanged_ms": metrics.real_tail_unchanged_ms,
+                "real_tail_unchanged_samples": metrics.real_tail_unchanged_samples,
+                "last_change_frame": last_fi,
+            });
+            if !legacy {
+                observed["last_change_sample_id"] = json!(last_sid);
+            }
             checks.push(ReviewCheck {
                 region: region.name.clone(),
                 kind: "settle_tail_ms".to_string(),
@@ -2050,11 +2141,7 @@ fn compute_review_evidence(
                     metrics.real_tail_unchanged_samples,
                     required_ms
                 ),
-                observed: json!({
-                    "real_tail_unchanged_ms": metrics.real_tail_unchanged_ms,
-                    "real_tail_unchanged_samples": metrics.real_tail_unchanged_samples,
-                    "last_change_frame": metrics.last_change_frame,
-                }),
+                observed,
                 expected: json!({ "settle_tail_ms": required_ms }),
             });
             if !passed {
@@ -2063,31 +2150,33 @@ fn compute_review_evidence(
                 } else {
                     "unsettled_tail"
                 };
+                let location = match last_sid {
+                    Some(sid) => format!("after sample #{sid}"),
+                    None => "after a change".to_string(),
+                };
                 let message = if !has_real_samples {
                     format!(
-                        "watched region '{}' has 0 real non-reused unchanged tail samples after last change {:?} (required >= {} ms; reused hold frames do not prove settling)",
-                        region.name, metrics.last_change_frame, required_ms
+                        "watched region '{}' has 0 real non-reused unchanged tail samples {location} (required >= {} ms; reused hold frames do not prove settling)",
+                        region.name, required_ms
                     )
                 } else {
                     format!(
-                        "watched region '{}' only remained unchanged for {} ms ({} real samples) after last change {:?}, required >= {} ms",
+                        "watched region '{}' only remained unchanged for {} ms ({} real samples) {location}, required >= {} ms",
                         region.name,
                         metrics.real_tail_unchanged_ms,
                         metrics.real_tail_unchanged_samples,
-                        metrics.last_change_frame,
                         required_ms
                     )
                 };
-                let frame_idx = metrics
-                    .last_change_frame
-                    .or(region_last_observed[region_idx]);
+                let sid = last_sid.or_else(|| {
+                    region_last_observed[region_idx].map(|fi| manifest.frames[fi].sample_id)
+                });
                 findings.push(ReviewFinding {
                     region: region.name.clone(),
                     kind: kind.to_string(),
                     message,
-                    frame_index: frame_idx,
-                    sample_id: frame_idx
-                        .and_then(|fi| manifest.frames.get(fi).map(|f| f.sample_id)),
+                    frame_index: sid.and_then(|sid| sample_frame[sid]),
+                    sample_id: sid,
                     observed: json!({
                         "real_tail_unchanged_ms": metrics.real_tail_unchanged_ms,
                         "real_tail_unchanged_samples": metrics.real_tail_unchanged_samples,
@@ -2182,7 +2271,7 @@ fn compute_review_evidence(
                     &target_rel,
                 )?;
 
-                let stats = region_diff_stats(&at_img, &target_img, region.pixel_bounds, tol);
+                let stats = measure_region(&at_img, &target_img, region.pixel_bounds, tol, legacy);
                 let passed =
                     stats.mean_rgb_delta >= min_mean && stats.changed_pixel_ratio >= min_ratio;
                 let recorded_mean = (stats.mean_rgb_delta * 1000.0).round() / 1000.0;
@@ -2263,6 +2352,7 @@ fn compute_review_evidence(
         effective_marker_samples,
         &checks,
         &findings,
+        legacy,
     );
 
     Ok(ComputedReviewEvidence {
@@ -2296,7 +2386,18 @@ pub fn region_diff_stats(
     rect: PixelRect,
     pixel_tolerance: u8,
 ) -> RegionDiffStats {
-    let mut sum_mean_rgb: f64 = 0.0;
+    measure_region(a, b, rect, pixel_tolerance, false)
+}
+
+fn measure_region(
+    a: &RgbaImage,
+    b: &RgbaImage,
+    rect: PixelRect,
+    pixel_tolerance: u8,
+    legacy: bool,
+) -> RegionDiffStats {
+    let mut rgb_sum = 0u64;
+    let mut legacy_sum = 0.0;
     let mut changed_pixels: usize = 0;
     let total_pixels = (rect.width as usize) * (rect.height as usize);
     if total_pixels == 0 {
@@ -2319,7 +2420,13 @@ pub fn region_diff_stats(
             let dg = pa[1].abs_diff(pb[1]);
             let db = pa[2].abs_diff(pb[2]);
             let da = pa[3].abs_diff(pb[3]);
-            sum_mean_rgb += f64::from(u16::from(dr) + u16::from(dg) + u16::from(db)) / 3.0;
+            let delta = u16::from(dr) + u16::from(dg) + u16::from(db);
+            if legacy {
+                // Reproduce the original rounding only when validating a v1/v2 verdict.
+                legacy_sum += f64::from(delta) / 3.0;
+            } else {
+                rgb_sum += u64::from(delta);
+            }
             let max_delta = dr.max(dg).max(db).max(da);
             if max_delta >= threshold {
                 changed_pixels += 1;
@@ -2328,7 +2435,11 @@ pub fn region_diff_stats(
     }
 
     RegionDiffStats {
-        mean_rgb_delta: sum_mean_rgb / (total_pixels as f64),
+        mean_rgb_delta: if legacy {
+            legacy_sum / (total_pixels as f64)
+        } else {
+            rgb_sum as f64 / (3.0 * total_pixels as f64)
+        },
         changed_pixel_ratio: (changed_pixels as f64) / (total_pixels as f64),
         changed_pixels,
         total_pixels,
@@ -2382,22 +2493,6 @@ fn compute_region_metrics(
         }
     }
 
-    let (real_tail_unchanged_samples, real_tail_unchanged_ms) =
-        if let Some(last_f) = last_change_frame {
-            if let Some(last_pos) = non_reused_frames.iter().position(|(f, _)| *f == last_f) {
-                let tail = &non_reused_frames[last_pos + 1..];
-                let count = tail.len();
-                let ms = tail.last().map_or(0, |(_, tail_end_app)| {
-                    tail_end_app.saturating_sub(non_reused_frames[last_pos].1)
-                });
-                (count, ms)
-            } else {
-                (0, 0)
-            }
-        } else {
-            (0, 0)
-        };
-
     (
         RegionMetrics {
             changed_frames,
@@ -2405,8 +2500,7 @@ fn compute_region_metrics(
             last_change_frame,
             max_stall_frames,
             max_stall_ms,
-            real_tail_unchanged_samples,
-            real_tail_unchanged_ms,
+            ..Default::default()
         },
         worst_stall_frame,
     )
@@ -2650,6 +2744,7 @@ fn select_key_frames(
     effective_marker_samples: &[Option<usize>],
     checks: &[ReviewCheck],
     findings: &[ReviewFinding],
+    legacy: bool,
 ) -> Vec<ReviewKeyFrame> {
     if manifest.frames.is_empty() {
         return Vec::new();
@@ -2760,6 +2855,22 @@ fn select_key_frames(
 
     // 3. Include ALL findings and their immediate neighboring frames (never silently dropped!).
     for finding in findings {
+        // Show the sample that broke a stable tail even if the very next grid frame
+        // had already returned to the final state.
+        if !legacy
+            && matches!(
+                finding.kind.as_str(),
+                "insufficient_tail_samples" | "unsettled_tail"
+            )
+            && let Some(prev) = finding.sample_id.and_then(|id| id.checked_sub(1))
+            && !sample_frames.contains_key(&prev)
+        {
+            push(
+                KeyEntryId::SampleOnly(prev),
+                "Before tail change".to_string(),
+                Some(finding.region.clone()),
+            );
+        }
         if let Some(idx) = finding.frame_index
             && idx <= last_idx
         {
@@ -2832,12 +2943,18 @@ fn select_key_frames(
         if let Some(fi) = action.frame_index
             && fi <= last_idx
         {
-            if fi > 0 {
-                push(
-                    KeyEntryId::Frame(fi - 1),
-                    format!("Pre-{}", action.kind),
-                    None,
-                );
+            let pre = if legacy {
+                fi.checked_sub(1).map(KeyEntryId::Frame)
+            } else {
+                action.pre_sample_id.map(|sid| {
+                    sample_frames
+                        .get(&sid)
+                        .and_then(|frames| frames.last().copied())
+                        .map_or(KeyEntryId::SampleOnly(sid), KeyEntryId::Frame)
+                })
+            };
+            if let Some(entry) = pre {
+                push(entry, format!("Pre-{}", action.kind), None);
             }
             push(
                 KeyEntryId::Frame(fi),
