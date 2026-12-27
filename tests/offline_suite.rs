@@ -2813,39 +2813,30 @@ fn r1_p2_02_ctrl_break_process_group_cleanup() {
         .unwrap();
 
     let fake_nsh = tmp.path().join("fake-nsh.cmd");
-    let ps_helper = tmp.path().join("fake-nsh.ps1");
-    std::fs::write(
-        &ps_helper,
-        format!(
-            "param([string]$arg0, [string]$testRel)\n\
-             if ($arg0 -eq '--version') {{ Write-Output 'nsh 0.11.1 (fake)'; exit 0 }}\n\
-             $content = Get-Content -LiteralPath $testRel -Raw\n\
-             if ($content -match '\"stagingFramesDir\":\\s*\"([^\"]+)\"') {{\n\
-               $framesDir = $Matches[1]\n\
-               New-Item -ItemType Directory -Force -Path $framesDir | Out-Null\n\
-               Copy-Item -LiteralPath '{}' -Destination (Join-Path $framesDir 'sample-0000.png')\n\
-             }}\n\
-             $leaf = Split-Path $testRel -Leaf\n\
-             New-Item -ItemType Directory -Force -Path '.nsh/test' | Out-Null\n\
-             Set-Content -LiteralPath (\".nsh/test/$leaf.run.js\") -Value '// bundled'\n\
-             & ping.exe -n 30 127.0.0.1 | Out-Null\n",
-            seed_png.display()
-        ),
-    )
-    .unwrap();
+    // Keep both the version probe and staging independent of PowerShell startup on CI.
     std::fs::write(
         &fake_nsh,
-        format!(
-            "@echo off\r\npowershell.exe -NoProfile -ExecutionPolicy Bypass -File \"{}\" %1 %2\r\n",
-            ps_helper.display()
-        ),
+        r#"@echo off
+if "%~1"=="--version" (
+  echo nsh 0.11.1
+  exit /b 0
+)
+if not exist "%~2" exit /b 2
+for /d %%D in ("%~dp0out\.cancel.staging-*") do (
+  copy "%~dp0seed.png" "%%D\frames\sample-0000.png" >nul || exit /b 3
+)
+mkdir ".nsh\test" || exit /b 4
+echo // bundled> ".nsh\test\%~nx2.run.js"
+ping.exe -n 30 127.0.0.1 >nul
+"#
+        .replace('\n', "\r\n"),
     )
     .unwrap();
 
     let reel_exe = env!("CARGO_BIN_EXE_nsh-reel");
     let cancel_out = out_parent.join("cancel");
 
-    let child = Command::new(reel_exe)
+    let mut child = Command::new(reel_exe)
         .args([
             "record",
             &script_path.to_string_lossy(),
@@ -2867,12 +2858,27 @@ fn r1_p2_02_ctrl_break_process_group_cleanup() {
     let wait_start = Instant::now();
     let mut saw_staging_png = false;
     while wait_start.elapsed() < Duration::from_secs(10) {
+        if let Some(status) = child.try_wait().unwrap() {
+            let output = child.wait_with_output().unwrap();
+            panic!(
+                "recorder exited before CTRL_BREAK_EVENT ({status}): {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
         if let Ok(entries) = std::fs::read_dir(&out_parent) {
             for e in entries.flatten() {
                 let name = e.file_name().to_string_lossy().into_owned();
                 if name.starts_with(".cancel.staging-")
                     && e.path().join("frames/sample-0000.png").is_file()
-                    && nsh_dir.join("test").is_dir()
+                    && std::fs::read_dir(nsh_dir.join("test")).is_ok_and(|mut files| {
+                        files.any(|entry| {
+                            entry
+                                .unwrap()
+                                .file_name()
+                                .to_string_lossy()
+                                .ends_with(".run.js")
+                        })
+                    })
                 {
                     saw_staging_png = true;
                     break;
