@@ -1,0 +1,31 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+      - name: Lint
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Install FFmpeg
+        run: choco install ffmpeg -y --no-progress
+      - name: Run offline tests
+        run: cargo test --locked
+      - name: Check the Shot API and examples against Native Shell
+        run: |
+          $url = 'https://github.com/longbridge/nsh/releases/download/v0.11.1/nsh-windows-x86_64.zip'
+          Invoke-WebRequest $url -OutFile "$env:RUNNER_TEMP/nsh.zip"
+          Expand-Archive "$env:RUNNER_TEMP/nsh.zip" -DestinationPath $env:RUNNER_TEMP
+          & "$env:RUNNER_TEMP/nsh/bin/nsh.exe" check tests/types/shot.ts
