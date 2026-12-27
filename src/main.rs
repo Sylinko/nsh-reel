@@ -1,3 +1,4 @@
+use std::io::Write;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -121,6 +122,13 @@ enum Commands {
         #[arg(long, default_value = "ffmpeg")]
         ffmpeg: String,
     },
+
+    /// Write TypeScript declarations for defineShot in a Native Shell app.
+    Types {
+        /// Declaration file to create (must not already exist).
+        #[arg(long, default_value = "nsh-reel.d.ts")]
+        out: PathBuf,
+    },
 }
 
 fn main() -> ExitCode {
@@ -137,6 +145,17 @@ fn main() -> ExitCode {
 
 fn run(cli: Cli) -> Result<(), ReelError> {
     match cli.command {
+        Commands::Types { out } => {
+            let mut file = match std::fs::File::create_new(&out) {
+                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+                    return Err(ReelError::OutputExists { path: out });
+                }
+                result => result?,
+            };
+            file.write_all(include_bytes!("../ts/global.d.ts"))?;
+            println!("Wrote {}", out.display());
+            Ok(())
+        }
         Commands::Record {
             script,
             out,

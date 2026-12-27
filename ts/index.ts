@@ -1,117 +1,19 @@
 import { expect, open, test } from "nsh/test";
+import type { App, ColorScheme, OpenOptions } from "nsh/test";
 import type {
-  App,
-  ColorScheme,
-  OpenOptions,
-  PressOptions as NshPressOptions,
-} from "nsh/test";
+  CaptureOptions,
+  DistinctCheckpoint,
+  MotionExpectations,
+  PressOptions,
+  RegionInset,
+  Shot,
+  ShotApp,
+  ShotBody,
+  ShotOptions,
+  WatchOptions,
+} from "./global";
 
-export type PressOptions = NshPressOptions;
-
-export interface ShotOptions {
-  /** App entry file path, resolved relative to the `.reel.ts` scene file. */
-  entry: string;
-  /** Logical viewport width in points (default 390). */
-  width?: number;
-  /** Logical viewport height in points (default 844). */
-  height?: number;
-  /** User reduced-motion preference (default false unless overridden by CLI). */
-  reducedMotion?: boolean;
-  /** System color scheme ("light" | "dark"). */
-  colorScheme?: ColorScheme;
-  /** BCP 47 locale tag. */
-  locale?: string;
-  /** Text font scale multiplier (> 0). */
-  fontScale?: number;
-  /** Interface zoom scale multiplier (0.5..=3). */
-  uiScale?: number;
-}
-
-export interface CaptureOptions {
-  /** Extra sample offsets in milliseconds relative to this `capture()` start (`0 <= s < durationMs`). */
-  samples?: number[];
-}
-
-export interface RegionInset {
-  top?: number;
-  right?: number;
-  bottom?: number;
-  left?: number;
-}
-
-export interface DistinctCheckpoint {
-  /**
-   * Reference point to evaluate:
-   * - `"mark:<name>"`: always resolves the authored marker `<name>` (even if named `"start"` or `"end"`).
-   * - `"frame:start"` / `"frame:end"`: always resolves the built-in first / final output frame.
-   * - `"start"` / `"end"`: built-in first / final output frame when no authored marker shares that name;
-   *   reported as `ambiguous_evidence` (`NeedsReview`) if the shot also calls `shot.mark("start")` / `shot.mark("end")`.
-   * - `"<name>"`: authored marker name emitted via `shot.mark(name)`.
-   */
-  at: string;
-  /**
-   * Reference frames/samples to compare against (must be non-empty):
-   * `"before:<selector>"`, `"after:<selector>"`, `"start"`, `"end"`,
-   * `"frame:start"`, `"frame:end"`, or `"mark:<name>"`.
-   *
-   * Bare `"start"` / `"end"` is reported as `ambiguous_evidence` (`NeedsReview`) if the shot also
-   * declares a marker with that name; use `"mark:<name>"` or `"frame:start"` / `"frame:end"` to disambiguate.
-   */
-  distinctFrom: string[];
-  /** Minimum mean per-channel RGB delta (0..=255). */
-  minMeanDelta?: number;
-  /** Minimum fraction of pixels exceeding pixel tolerance (0..=1). */
-  minChangedRatio?: number;
-}
-
-export interface MotionExpectations {
-  mustChange?: boolean;
-  minChanges?: number;
-  maxStallMs?: number;
-  settleTailMs?: number;
-  pixelTolerance?: number;
-  regionChangeRatio?: number;
-  checkpoints?: DistinctCheckpoint[];
-}
-
-export interface WatchOptions extends MotionExpectations {
-  /** Friendly display name for this watched region (defaults to selector). */
-  name?: string;
-  /** Inward inset in logical points from the target element's layout bounds. */
-  inset?: RegionInset;
-}
-
-export interface Shot {
-  /** Advance the app clock by `durationMs` without advancing reel output time. */
-  advance(durationMs: number): Promise<void>;
-  /** Register and validate a watched region on the current layout. */
-  watch(selector: string, options?: WatchOptions): Promise<void>;
-  /** Capture one frame of the current state and hold it for `durationMs` of reel time. */
-  hold(durationMs: number): Promise<void>;
-  /** Validate and press the element matching `selector`, recording an action anchor on success. */
-  press(selector: string, options?: PressOptions): Promise<void>;
-  /** Advance app and reel clocks together by `durationMs`, sampling output grid frames and extra offsets. */
-  capture(durationMs: number, options?: CaptureOptions): Promise<void>;
-  /**
-   * Record a named marker at the current reel and app timestamps without consuming a frame.
-   * Note: naming a marker `"start"` or `"end"` makes bare `"start"`/`"end"` checkpoint references
-   * ambiguous; reference the marker explicitly as `"mark:start"`/`"mark:end"` or the built-in
-   * frame as `"frame:start"`/`"frame:end"`.
-   */
-  mark(name: string): void;
-  /** Current reel output timeline position in milliseconds. */
-  readonly reelMs: number;
-  /** Current app timeline position in milliseconds (excluding warmup). */
-  readonly appMs: number;
-  /** Current raw app clock position in milliseconds (including warmup). */
-  readonly rawAppMs: number;
-}
-
-export interface ShotContext {
-  shot: Shot;
-  app: App;
-  expect: typeof expect;
-}
+export type * from "./global";
 
 interface ReelOverrides {
   reducedMotion?: boolean | null;
@@ -134,7 +36,7 @@ interface ReelConfig {
 interface RegisteredShot {
   name: string;
   options: ShotOptions;
-  body: (ctx: ShotContext) => Promise<void> | void;
+  body: ShotBody;
 }
 
 interface SegmentPoint {
@@ -160,7 +62,7 @@ const GLOBAL_CONFIG_KEY = "__NSH_REEL_CONFIG__";
 export function defineShot(
   name: string,
   options: ShotOptions,
-  body: (ctx: ShotContext) => Promise<void> | void,
+  body: ShotBody,
 ): void {
   const g = globalThis as Record<string, unknown>;
   let shots = g[GLOBAL_SHOTS_KEY] as RegisteredShot[] | undefined;
@@ -394,6 +296,54 @@ function padSampleId(id: number): string {
   return String(id).padStart(4, "0");
 }
 
+// Keep the native handles private even when the shot is run without a type check.
+function shotQueries(app: App): ShotApp {
+  const queries: ShotApp = {
+    count: selector => app.count(selector),
+    enabled: selector => app.enabled(selector),
+    shows: selector => app.shows(selector),
+    texts: selector => app.texts(selector),
+    value: selector => app.value(selector),
+    spanStyle: selector => app.spanStyle(selector),
+    viewStyle: selector => app.viewStyle(selector),
+    nativeProps: selector => app.nativeProps(selector),
+    nativeCommands: selector => app.nativeCommands(selector),
+    layout: selector => app.layout(selector),
+    layoutTree: () => app.layoutTree(),
+    accessibility: selector => app.accessibility(selector),
+    storage: () => app.storage(),
+    picks: () => app.picks(),
+    workCounts: () => app.workCounts(),
+    audio: () => app.audio(),
+    dialogs: () => app.dialogs(),
+    menu: () => app.menu(),
+    windowIds: () => app.windowIds(),
+    quit: () => app.quit(),
+    openedUrls: () => app.openedUrls(),
+    requests: () => app.requests(),
+    clipboard: () => app.clipboard(),
+    clipboardItem: () => app.clipboardItem(),
+    window(id) {
+      const window = app.window(id);
+      return Object.freeze({ id: window.id, state: () => window.state() });
+    },
+    get host() {
+      const host = app.host;
+      return Object.freeze({ calls: () => host.calls(), posts: () => host.posts() });
+    },
+  };
+  return new Proxy(Object.freeze(queries), {
+    get(target, key, receiver) {
+      if (typeof key === "string" && !(key in target) && key in app) {
+        throw new Error(
+          `app.${key} is unavailable in a shot: app is read-only. Use shot.press() for input and shot.advance() or shot.capture() for timing.`,
+        );
+      }
+      return Reflect.get(target, key, receiver);
+    },
+  });
+}
+
 /**
  * Entry point invoked by the Rust CLI's generated `.test.ts` wrapper after
  * `__NSH_REEL_CONFIG__` has been populated and the scene file has been loaded.
@@ -505,13 +455,13 @@ export function __nshReelRun(): void {
 
       const currentAppMs = (): number => rawAppMs - warmupMs;
 
-      const fail = (
+      function fail(
         category: ErrorCategory,
         code: string,
         operation: string | null,
         selector: string | null,
         message: string,
-      ): never => {
+      ): never {
         emit({
           type: "error",
           category,
@@ -528,7 +478,7 @@ export function __nshReelRun(): void {
         hasEmittedError = true;
         lastEmittedError = err;
         throw err;
-      };
+      }
 
       emit({
         type: "run_start",
@@ -590,7 +540,7 @@ export function __nshReelRun(): void {
             ) {
               scaleFactor = winState.scaleFactor;
             }
-            const cb = winState.contentBounds;
+            const cb = winState.contentBounds.size;
             if (cb && cb.width > 0 && cb.height > 0) {
               logicalWidth = cb.width;
               logicalHeight = cb.height;
@@ -1274,7 +1224,7 @@ export function __nshReelRun(): void {
           },
         };
 
-        await registered.body({ shot, app, expect });
+        await registered.body({ shot, app: shotQueries(app), expect });
 
         if (reelMs <= 0) {
           fail(
